@@ -14,7 +14,15 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 
-from hermes_cli.config import get_env_value, get_hermes_home, save_env_value, is_managed, managed_error
+from hermes_cli.config import (
+    get_env_value,
+    get_hermes_home,
+    read_raw_config,
+    save_config,
+    save_env_value,
+    is_managed,
+    managed_error,
+)
 # display_hermes_home is imported lazily at call sites to avoid ImportError
 # when hermes_constants is cached from a pre-update version during `hermes update`.
 from hermes_cli.setup import (
@@ -1599,6 +1607,17 @@ _PLATFORMS = [
         ],
     },
     {
+        "key": "wechat",
+        "label": "WeChat",
+        "emoji": "💬",
+        "token_var": "",
+        "setup_instructions": [
+            "1. Scan the terminal QR code with WeChat 8.0.70 or later and confirm",
+            "2. Login credentials are saved under HERMES_HOME/wechat/credentials.json",
+        ],
+        "vars": [],
+    },
+    {
         "key": "bluebubbles",
         "label": "BlueBubbles (iMessage)",
         "emoji": "💬",
@@ -1636,6 +1655,12 @@ def _platform_status(platform: dict) -> str:
     simple_term_menu items (ANSI codes break width calculation).
     """
     token_var = platform["token_var"]
+    if platform.get("key") == "wechat":
+        credential_path = get_hermes_home() / "wechat" / "credentials.json"
+        if credential_path.exists():
+            return "configured"
+        return "not configured"
+
     val = get_env_value(token_var)
     if token_var == "WHATSAPP_ENABLED":
         if val and val.lower() == "true":
@@ -1807,6 +1832,90 @@ def _setup_whatsapp():
     from hermes_cli.main import cmd_whatsapp
     import argparse
     cmd_whatsapp(argparse.Namespace())
+
+
+def _setup_wechat(platform: dict):
+    """Interactive setup for WeChat QR login."""
+    emoji = platform["emoji"]
+    label = platform["label"]
+    print()
+    print(color(f"  ─── {emoji} {label} Setup ───", Colors.CYAN))
+    print()
+    for line in platform.get("setup_instructions", []):
+        print_info(f"  {line}")
+
+    _enable_wechat_config()
+
+    credential_path = get_hermes_home() / "wechat" / "credentials.json"
+    force_login = False
+    if credential_path.exists():
+        print()
+        print_success(f"  WeChat login credentials already exist: {credential_path}")
+        if not prompt_yes_no("  Re-login and replace them?", False):
+            print_success(f"{emoji} {label} configured!")
+            print_info("  Start or restart the gateway to use WeChat.")
+            return
+        force_login = True
+
+    if not prompt_yes_no("  Start WeChat QR login now?", True):
+        print_info("  Skipped QR login. Run `hermes gateway setup` again to log in.")
+        return
+
+    try:
+        from gateway.config import PlatformConfig
+        from gateway.platforms.wechat import WeChatAdapter, check_wechat_requirements
+    except Exception as exc:
+        print_error(f"  Could not load WeChat adapter: {exc}")
+        return
+
+    if not check_wechat_requirements():
+        print_error("  WeChat QR login requires aiohttp and cryptography.")
+        return
+
+    async def _login_once() -> bool:
+        adapter = WeChatAdapter(
+            PlatformConfig(
+                enabled=True,
+                extra={"force_login": force_login, "login_only": True},
+            )
+        )
+        connected = await adapter.connect()
+        if not connected:
+            print_error(f"  WeChat login failed: {adapter.fatal_error_message or 'unknown error'}")
+            return False
+        try:
+            return True
+        finally:
+            await adapter.disconnect()
+
+    print_info("  Requesting WeChat login QR. Scan with WeChat 8.0.70 or later and confirm in WeChat.")
+    try:
+        if asyncio.run(_login_once()):
+            print()
+            print_success(f"{emoji} {label} configured!")
+            print_info(f"  Credentials: {credential_path}")
+            print_info("  Next: start or restart the gateway, then message this WeChat account once so Hermes can cache the iLink context_token.")
+    except KeyboardInterrupt:
+        print_warning("  WeChat QR login cancelled.")
+    except Exception as exc:
+        print_error(f"  WeChat QR login failed: {exc}")
+
+
+def _enable_wechat_config() -> None:
+    """Enable WeChat in config.yaml without requiring an environment flag."""
+    config = read_raw_config()
+    if not isinstance(config, dict):
+        config = {}
+    platforms = config.setdefault("platforms", {})
+    if not isinstance(platforms, dict):
+        platforms = {}
+        config["platforms"] = platforms
+    wechat = platforms.setdefault("wechat", {})
+    if not isinstance(wechat, dict):
+        wechat = {}
+        platforms["wechat"] = wechat
+    wechat["enabled"] = True
+    save_config(config)
 
 
 def _is_service_installed() -> bool:
@@ -2033,17 +2142,22 @@ def gateway_setup():
 
         if platform["key"] == "whatsapp":
             _setup_whatsapp()
+        elif platform["key"] == "wechat":
+            _setup_wechat(platform)
         elif platform["key"] == "signal":
             _setup_signal()
         else:
             _setup_standard_platform(platform)
 
+        print()
+        if not prompt_yes_no("  Configure another messaging platform?", False):
+            break
+
     # ── Post-setup: offer to install/restart gateway ──
     any_configured = any(
-        bool(get_env_value(p["token_var"]))
+        _platform_status(p) != "not configured"
         for p in _PLATFORMS
-        if p["key"] != "whatsapp"
-    ) or (get_env_value("WHATSAPP_ENABLED") or "").lower() == "true"
+    )
 
     if any_configured:
         print()

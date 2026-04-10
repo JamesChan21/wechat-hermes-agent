@@ -321,6 +321,11 @@ def show_status(args):
             status += f" (home: {home_channel})"
         
         print(f"  {name:<12}  {check_mark(has_token)} {status}")
+
+    wechat_credentials = get_hermes_home() / "wechat" / "credentials.json"
+    has_wechat_credentials = wechat_credentials.exists()
+    wechat_status = "configured" if has_wechat_credentials else "not configured"
+    print(f"  {'WeChat':<12}  {check_mark(has_wechat_credentials)} {wechat_status}")
     
     # =========================================================================
     # Gateway Status

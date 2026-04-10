@@ -65,7 +65,7 @@ SEND_MESSAGE_SCHEMA = {
             },
             "target": {
                 "type": "string",
-                "description": "Delivery target. Format: 'platform' (uses home channel), 'platform:#channel-name', 'platform:chat_id', or Telegram topic 'telegram:chat_id:thread_id'. Examples: 'telegram', 'telegram:-1001234567890:17585', 'discord:#bot-home', 'slack:#engineering', 'signal:+15551234567'"
+                "description": "Delivery target. Format: 'platform' (uses home channel), 'platform:#channel-name', 'platform:chat_id', or Telegram topic 'telegram:chat_id:thread_id'. Examples: 'telegram', 'telegram:-1001234567890:17585', 'discord:#bot-home', 'slack:#engineering', 'signal:+15551234567', 'wechat:user_id'"
             },
             "message": {
                 "type": "string",
@@ -155,6 +155,7 @@ def _handle_send(args):
         "dingtalk": Platform.DINGTALK,
         "feishu": Platform.FEISHU,
         "wecom": Platform.WECOM,
+        "wechat": Platform.WECHAT,
         "email": Platform.EMAIL,
         "sms": Platform.SMS,
     }
@@ -231,6 +232,8 @@ def _parse_target_ref(platform_name: str, target_ref: str):
         match = _FEISHU_TARGET_RE.fullmatch(target_ref)
         if match:
             return match.group(1), match.group(2), True
+    if platform_name == "wechat" and target_ref.strip():
+        return target_ref.strip(), None, True
     if target_ref.lstrip("-").isdigit():
         return target_ref, None, True
     return None, None, False
@@ -404,6 +407,8 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
             result = await _send_feishu(pconfig, chat_id, chunk, thread_id=thread_id)
         elif platform == Platform.WECOM:
             result = await _send_wecom(pconfig.extra, chat_id, chunk)
+        elif platform == Platform.WECHAT:
+            result = await _send_wechat(pconfig.extra, chat_id, chunk)
         elif platform == Platform.BLUEBUBBLES:
             result = await _send_bluebubbles(pconfig.extra, chat_id, chunk)
         else:
@@ -888,6 +893,33 @@ async def _send_wecom(extra, chat_id, message):
             await adapter.disconnect()
     except Exception as e:
         return _error(f"WeCom send failed: {e}")
+
+
+async def _send_wechat(extra, chat_id, message):
+    """Send via WeChat using the adapter's iLink/OpenClaw send pipeline."""
+    try:
+        from gateway.platforms.wechat import WeChatAdapter, check_wechat_requirements
+        if not check_wechat_requirements():
+            return {"error": "WeChat requirements not met. Need aiohttp + cryptography."}
+    except ImportError:
+        return {"error": "WeChat adapter not available."}
+
+    try:
+        from gateway.config import PlatformConfig
+        pconfig = PlatformConfig(extra=extra)
+        adapter = WeChatAdapter(pconfig)
+        connected = await adapter.connect()
+        if not connected:
+            return _error(f"WeChat: failed to connect - {adapter.fatal_error_message or 'unknown error'}")
+        try:
+            result = await adapter.send(chat_id, message)
+            if not result.success:
+                return _error(f"WeChat send failed: {result.error}")
+            return {"success": True, "platform": "wechat", "chat_id": chat_id, "message_id": result.message_id}
+        finally:
+            await adapter.disconnect()
+    except Exception as e:
+        return _error(f"WeChat send failed: {e}")
 
 
 async def _send_bluebubbles(extra, chat_id, message):

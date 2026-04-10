@@ -356,6 +356,14 @@ PLATFORM_HINTS = {
         "MEDIA:/absolute/path/to/file in your response. Images (.jpg, .png, "
         ".heic) appear as photos and other files arrive as attachments."
     ),
+    "wechat": (
+        "You are chatting via WeChat. WeChat does not render markdown "
+        "formatting reliably; use plain text. Keep responses concise as they "
+        "appear as text messages. You can send media files natively after the "
+        "conversation has an inbound context: include MEDIA:/absolute/path/to/file "
+        "in your response. Images, videos, and documents are sent as native "
+        "attachments when supported by the WeChat iLink/OpenClaw channel."
+    ),
 }
 
 CONTEXT_FILE_MAX_CHARS = 20_000
